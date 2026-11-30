@@ -2,7 +2,7 @@ from fastapi import FastAPI, Path,Query,Request,Depends,Header,HTTPException
 import time
 from pydantic import BaseModel,Field
 from datetime import datetime
-from db import Conversation, SessionLocal
+from db import Conversation, SessionLocal,Message
 from sqlalchemy.orm import Session
 
 app = FastAPI(title="第一个 FastAPI 应用")
@@ -13,6 +13,36 @@ def get_db():
         yield db
     finally:
         db.close()
+
+class MessageCreate(BaseModel):
+    role: str = Field(default="user", max_length=20, description="user或assistant")
+    content: str = Field(min_length=1, max_length=2000, description="消息内容")
+
+@app.post("/conversations/{conv_id}/messages", summary="给对话加一条消息")
+def add_message(conv_id: int, data: MessageCreate, db: Session = Depends(get_db)):
+    conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
+    if not conv:
+        raise HTTPException(status_code=404, detail=f"对话 {conv_id} 不存在")
+
+    msg = Message(conversation_id=conv_id, role=data.role, content=data.content)
+    db.add(msg)
+    db.commit()
+    db.refresh(msg)
+    return {
+        "id": msg.id,
+        "role": msg.role,
+        "content": msg.content
+    }
+
+@app.get("/conversations/{conv_id}/messages", summary="取某个对话的消息")
+def list_messages(conv_id: int, db: Session = Depends(get_db)):
+    rows = (
+        db.query(Message)
+        .filter(Message.conversation_id == conv_id)
+        .order_by(Message.id.asc())
+        .all()
+    )
+    return [{"id": r.id, "role": r.role, "content": r.content} for r in rows]
 
 class ConversationCreate(BaseModel):
     title: str = Field(default="新对话", max_length=50, description="对话标题")
