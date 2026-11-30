@@ -4,6 +4,7 @@ from pydantic import BaseModel,Field
 from datetime import datetime
 from db import Conversation, SessionLocal,Message
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 app = FastAPI(title="第一个 FastAPI 应用")
 
@@ -44,6 +45,30 @@ def list_messages(conv_id: int, db: Session = Depends(get_db)):
     )
     return [{"id": r.id, "role": r.role, "content": r.content} for r in rows]
 
+@app.get("/conversations",summary="对话列表(带消息数)")
+def list_conversations(db: Session = Depends(get_db)):
+    rows=(
+        db.query(
+            Conversation.id,
+            Conversation.title,
+            Conversation.persona,
+            Conversation.created_at,
+            func.count(Message.id).label("message_count")
+        )
+        .outerjoin(Message,Message.conversation_id == Conversation.id)
+        .group_by(Conversation.id, Conversation.title, Conversation.persona, Conversation.created_at)
+        .order_by(Conversation.id.desc())
+        .all()
+    )
+    return [
+             {"id": r.id,
+             "title": r.title,
+             "persona": r.persona,
+             "created_at": r.created_at.strftime("%Y-%m-%d %H:%M"),
+             "message_count": r.message_count}
+            for r in rows
+            ]
+
 class ConversationCreate(BaseModel):
     title: str = Field(default="新对话", max_length=50, description="对话标题")
     persona: str = Field(default="", max_length=200, description="人设描述")
@@ -77,19 +102,6 @@ def create_conversation(data: ConversationCreate, db: Session = Depends(get_db))
         "persona": conv.persona,
         "created_at": conv.created_at.strftime("%Y-%m-%d %H:%M"),
     }
-
-@app.get("/conversations", summary="对话列表")
-def list_conversations(db: Session = Depends(get_db)):
-    rows = db.query(Conversation).order_by(Conversation.id.desc()).all()
-    return [
-        {
-            "id": r.id,
-            "title": r.title,
-            "persona": r.persona,
-            "created_at": r.created_at.strftime("%Y-%m-%d %H:%M"),
-        }
-        for r in rows
-    ]
 
 @app.get("/conversations/{conv_id}", summary="按 id 查对话")
 def get_conversation(conv_id: int, db: Session = Depends(get_db)):
