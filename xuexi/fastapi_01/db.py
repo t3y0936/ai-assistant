@@ -11,6 +11,14 @@ engine = create_engine(DATABASE_URL, pool_pre_ping=True, echo=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
 
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String(50), nullable=False, unique=True, index=True)
+    password = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=datetime.now)
+
 
 class Conversation(Base):
     __tablename__ = "conversations"

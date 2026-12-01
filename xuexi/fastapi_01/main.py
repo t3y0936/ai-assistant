@@ -1,10 +1,17 @@
+from os.path import exists
+
 from fastapi import FastAPI, Path,Query,Request,Depends,Header,HTTPException
 import time
+
+from fastapi.params import Depends
 from pydantic import BaseModel,Field
 from datetime import datetime
-from db import Conversation, SessionLocal,Message
+from db import Conversation, SessionLocal,Message,User
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from passlib.context import CryptContext
+
+
 
 app = FastAPI(title="第一个 FastAPI 应用")
 
@@ -14,6 +21,30 @@ def get_db():
         yield db
     finally:
         db.close()
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+def password_hash(plain:str):
+    return pwd_context.hash(plain)
+
+def verify_password(plain:str, hashed:str):
+    return pwd_context.verify(plain, hashed)
+
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=50, description="用户名")
+    password: str = Field(min_length=6, max_length=72, description="密码,至少6个字符")
+
+@app.post("/register",summary="注册用户")
+def register(data:UserCreate,db:Session =Depends(get_db)):
+    exists = db.query(User).filter(User.username == data.username).first()
+    if exists:
+        raise HTTPException(status_code=400, detail="用户名已存在")
+
+    user = User(username=data.username, password=password_hash(data.password))
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {"id": user.id, "username": user.username}
 
 class MessageCreate(BaseModel):
     role: str = Field(default="user", max_length=20, description="user或assistant")
