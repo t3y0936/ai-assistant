@@ -1,16 +1,24 @@
-from os.path import exists
-
 from fastapi import FastAPI, Path,Query,Request,Depends,Header,HTTPException
 import time
-
 from fastapi.params import Depends
 from pydantic import BaseModel,Field
-from datetime import datetime
 from db import Conversation, SessionLocal,Message,User
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from passlib.context import CryptContext
+import os
+from datetime import datetime,timedelta,timezone
+from jose import JWTError,jwt
+from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
+
+SECRET_KEY = "dev-secret-9f3a7c-change-me-in-production"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES =60
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/login")
+security = HTTPBearer()
 
 
 app = FastAPI(title="第一个 FastAPI 应用")
@@ -44,6 +52,42 @@ def register(data:UserCreate,db:Session =Depends(get_db)):
     db.add(user)
     db.commit()
     db.refresh(user)
+    return {"id": user.id, "username": user.username}
+
+class UserLogin(BaseModel):
+    username: str
+    password: str
+
+def creat_access_token(username:str) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    payload = {
+        "sub": username,
+        "exp": expire
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+@app.post("/login", summary="登录,返回token")
+def login (data:UserLogin, db:Session =Depends(get_db)):
+    user = db.query(User).filter(User.username == data.username).first()
+
+    if not user or not verify_password(data.password, user.password):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    token = creat_access_token(user.username)
+    return {"access_token": token,"token_type":"bearer"}
+
+@app.get("/users/me", summary="当前登录用户(JWT)")
+def read_users_me(creds: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
+    token = creds.credentials
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username = payload.get("sub")
+    except JWTError:
+        raise HTTPException(status_code=401, detail="无效或过期的token")
+
+    user = db.query(User).filter(User.username == username).first()
+    if not user:
+        raise HTTPException(status_code=401, detail=f"用户 {username} 不存在")
     return {"id": user.id, "username": user.username}
 
 class MessageCreate(BaseModel):
