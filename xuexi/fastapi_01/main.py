@@ -38,6 +38,22 @@ def password_hash(plain:str):
 def verify_password(plain:str, hashed:str):
     return pwd_context.verify(plain, hashed)
 
+def get_current_user_jwt(
+    creds: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db),
+):
+    token = creds.credentials
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username = payload.get("sub")
+    except JWTError:
+        raise HTTPException(status_code=401, detail="无效或过期的token")
+
+    user = db.query(User).filter(User.username == username).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="用户不存在")
+    return user
+
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50, description="用户名")
     password: str = Field(min_length=6, max_length=72, description="密码,至少6个字符")
@@ -77,17 +93,7 @@ def login (data:UserLogin, db:Session =Depends(get_db)):
     return {"access_token": token,"token_type":"bearer"}
 
 @app.get("/users/me", summary="当前登录用户(JWT)")
-def read_users_me(creds: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
-    token = creds.credentials
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username = payload.get("sub")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="无效或过期的token")
-
-    user = db.query(User).filter(User.username == username).first()
-    if not user:
-        raise HTTPException(status_code=401, detail=f"用户 {username} 不存在")
+def read_users_me(user: User = Depends(get_current_user_jwt)):
     return {"id": user.id, "username": user.username}
 
 class MessageCreate(BaseModel):
@@ -120,29 +126,40 @@ def list_messages(conv_id: int, db: Session = Depends(get_db)):
     )
     return [{"id": r.id, "role": r.role, "content": r.content} for r in rows]
 
-@app.get("/conversations",summary="对话列表(带消息数)")
-def list_conversations(db: Session = Depends(get_db)):
-    rows=(
+@app.get("/conversations", summary="对话列表(带消息数)")
+def list_conversations(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_jwt),
+):
+    rows = (
         db.query(
             Conversation.id,
             Conversation.title,
             Conversation.persona,
             Conversation.created_at,
-            func.count(Message.id).label("message_count")
+            func.count(Message.id).label("message_count"),
         )
-        .outerjoin(Message,Message.conversation_id == Conversation.id)
-        .group_by(Conversation.id, Conversation.title, Conversation.persona, Conversation.created_at)
+        .outerjoin(Message, Message.conversation_id == Conversation.id)
+        .filter(Conversation.user_id == user.id)
+        .group_by(
+            Conversation.id,
+            Conversation.title,
+            Conversation.persona,
+            Conversation.created_at,
+        )
         .order_by(Conversation.id.desc())
         .all()
     )
     return [
-             {"id": r.id,
-             "title": r.title,
-             "persona": r.persona,
-             "created_at": r.created_at.strftime("%Y-%m-%d %H:%M"),
-             "message_count": r.message_count}
-            for r in rows
-            ]
+        {
+            "id": r.id,
+            "title": r.title,
+            "persona": r.persona,
+            "created_at": r.created_at.strftime("%Y-%m-%d %H:%M"),
+            "message_count": r.message_count,
+        }
+        for r in rows
+    ]
 
 class ConversationCreate(BaseModel):
     title: str = Field(default="新对话", max_length=50, description="对话标题")
@@ -166,8 +183,12 @@ async def add_process_time(request: Request, call_next):
     return response
 
 @app.post("/conversations", summary="新建一个对话")
-def create_conversation(data: ConversationCreate, db: Session = Depends(get_db)):
-    conv = Conversation(title=data.title, persona=data.persona)
+def create_conversation(
+    data: ConversationCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_jwt),
+):
+    conv = Conversation(user_id=user.id, title=data.title, persona=data.persona)
     db.add(conv)
     db.commit()
     db.refresh(conv)
@@ -179,8 +200,16 @@ def create_conversation(data: ConversationCreate, db: Session = Depends(get_db))
     }
 
 @app.get("/conversations/{conv_id}", summary="按 id 查对话")
-def get_conversation(conv_id: int, db: Session = Depends(get_db)):
-    conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
+def get_conversation(
+    conv_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_jwt),      # ← 加这一行
+):
+    conv = (
+        db.query(Conversation)
+        .filter(Conversation.id == conv_id, Conversation.user_id == user.id)   # ← 两个条件
+        .first()
+    )
     if not conv:
         raise HTTPException(status_code=404, detail=f"对话 {conv_id} 不存在")
     return {
