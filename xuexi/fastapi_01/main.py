@@ -1,27 +1,33 @@
-from fastapi import FastAPI, Path,Query,Request,Depends,Header,HTTPException
+from fastapi import FastAPI, Path,Query,Request,Depends,HTTPException
+from fastapi.responses import JSONResponse
 import time
-from fastapi.params import Depends
 from pydantic import BaseModel,Field
+from sqlalchemy.exc import IntegrityError
 from db import Conversation, SessionLocal,Message,User
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from passlib.context import CryptContext
-import os
 from datetime import datetime,timedelta,timezone
 from jose import JWTError,jwt
-from fastapi.security import OAuth2PasswordBearer
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+
 
 
 SECRET_KEY = "dev-secret-9f3a7c-change-me-in-production"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES =60
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/login")
 security = HTTPBearer()
 
 
 app = FastAPI(title="第一个 FastAPI 应用")
+
+@app.exception_handler(IntegrityError)
+def handle_integrity_error(request: Request, exc: IntegrityError):
+    return JSONResponse(
+        status_code=409,
+        content={"detail": "数据冲突：违反唯一约束或外键约束"},
+    )
 
 def get_db():
     db = SessionLocal()
@@ -101,10 +107,13 @@ class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=2000, description="消息内容")
 
 @app.post("/conversations/{conv_id}/messages", summary="给对话加一条消息")
-def add_message(conv_id: int, data: MessageCreate, db: Session = Depends(get_db)):
-    conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
-    if not conv:
-        raise HTTPException(status_code=404, detail=f"对话 {conv_id} 不存在")
+def add_message(
+        conv_id: int,
+        data: MessageCreate,
+        db: Session = Depends(get_db),
+        user: User = Depends(get_current_user_jwt),
+):
+    must_get_own_conversation(conv_id, db, user)
 
     msg = Message(conversation_id=conv_id, role=data.role, content=data.content)
     db.add(msg)
@@ -117,7 +126,13 @@ def add_message(conv_id: int, data: MessageCreate, db: Session = Depends(get_db)
     }
 
 @app.get("/conversations/{conv_id}/messages", summary="取某个对话的消息")
-def list_messages(conv_id: int, db: Session = Depends(get_db)):
+def list_messages(
+        conv_id: int,
+        db: Session = Depends(get_db),
+        user: User = Depends(get_current_user_jwt),
+):
+    must_get_own_conversation(conv_id, db, user)
+
     rows = (
         db.query(Message)
         .filter(Message.conversation_id == conv_id)
@@ -161,18 +176,20 @@ def list_conversations(
         for r in rows
     ]
 
+def must_get_own_conversation(conv_id: int, db: Session, user: User) -> Conversation:
+    """查当前用户名下的对话，查不到就 404（不区分"不存在"和"不是你的"）"""
+    conv = (
+        db.query(Conversation)
+        .filter(Conversation.id == conv_id, Conversation.user_id == user.id)
+        .first()
+    )
+    if not conv:
+        raise HTTPException(status_code=404, detail=f"对话 {conv_id} 不存在")
+    return conv
+
 class ConversationCreate(BaseModel):
     title: str = Field(default="新对话", max_length=50, description="对话标题")
     persona: str = Field(default="", max_length=200, description="人设描述")
-
-def get_current_user(x_token: str | None = Header(default=None)):
-    if x_token != "secret-123":
-        raise HTTPException(status_code=401, detail="未登录")
-    return {"user_id": 1, "name": "t3y0936"}
-
-@app.get("/me")
-def read_me(user: dict = Depends(get_current_user)):
-    return user
 
 @app.middleware("http")
 async def add_process_time(request: Request, call_next):
@@ -188,7 +205,7 @@ def create_conversation(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user_jwt),
 ):
-    conv = Conversation(user_id=user.id, title=data.title, persona=data.persona)
+    conv = Conversation(user_id=user.id,title=data.title, persona=data.persona)
     db.add(conv)
     db.commit()
     db.refresh(conv)
@@ -203,15 +220,14 @@ def create_conversation(
 def get_conversation(
     conv_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user_jwt),      # ← 加这一行
+    user: User = Depends(get_current_user_jwt),
 ):
-    conv = (
-        db.query(Conversation)
-        .filter(Conversation.id == conv_id, Conversation.user_id == user.id)   # ← 两个条件
-        .first()
-    )
+
+    conv = must_get_own_conversation(conv_id, db, user)
+
     if not conv:
         raise HTTPException(status_code=404, detail=f"对话 {conv_id} 不存在")
+
     return {
         "id": conv.id,
         "title": conv.title,
