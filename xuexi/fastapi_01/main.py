@@ -143,6 +143,8 @@ def list_messages(
 
 @app.get("/conversations", summary="对话列表(带消息数)")
 def list_conversations(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user_jwt),
 ):
@@ -163,6 +165,8 @@ def list_conversations(
             Conversation.created_at,
         )
         .order_by(Conversation.id.desc())
+        .offset(skip)
+        .limit(limit)
         .all()
     )
     return [
