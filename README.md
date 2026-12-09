@@ -107,7 +107,8 @@ streamlit run xuexi/app.py
 | 数据库 | MySQL 8.0.46（驱动 PyMySQL 1.2.4） |
 | 鉴权 | JWT（python-jose 3.5.0）+ bcrypt（passlib 1.9.5） |
 | Web 服务器 | Nginx 1.24（反向代理） |
-| 进程管理 | systemd |
+| 容器 | Docker 29.1（镜像 `ai-assistant:v1`，286MB） |
+| 进程管理 | systemd（宿主机 MySQL/Nginx）+ `docker --restart unless-stopped` |
 
 ## 本地运行
 
@@ -135,12 +136,14 @@ fastapi dev main.py
 ## 部署架构（服务器上）
 
 ```
-浏览器 → Nginx (:80, 反向代理) → Uvicorn (:8000, systemd 托管) → MySQL 8 (:3306)
+浏览器 → Nginx (:80, 反向代理) → Docker 容器 Uvicorn (:8001) → MySQL 8 (:3306, 宿主机)
 ```
 
 - **服务器**：腾讯云轻量应用服务器，2 核 2G，Ubuntu 24.04 LTS
-- **进程管理**：systemd（`ai-assistant.service`），开机自启 + 崩溃 5 秒后自动重启
-- **反向代理**：Nginx 转发真实 IP（`X-Real-IP` / `X-Forwarded-For`），8000 端口不对公网暴露
+- **容器**：`ai-assistant:v1`（286MB，基于 `python:3.12-slim`），`--restart unless-stopped` 开机自启
+- **网络**：`--network host`，容器与宿主机共享网络栈 —— 容器内的 `127.0.0.1` 就是宿主机，因此能连上只允许本地连接的 `learn@localhost` 账号
+- **配置**：`--env-file /etc/ai-assistant.env` 注入 `DATABASE_URL`，连接串不进镜像（换机器只改这个文件）
+- **反向代理**：Nginx 转发真实 IP（`X-Real-IP` / `X-Forwarded-For`），8001 端口不对公网暴露
 - **数据库**：MySQL 8.0.46，专用账号 `learn` 仅授权 `learn` 库（不用 root 连库）
 - **配置管理**：`DATABASE_URL` 走环境变量，本地（3307）与服务器（3306）共用同一份代码
 
@@ -150,24 +153,36 @@ fastapi dev main.py
 # 服务器上
 git clone <repo> /opt/ai-assistant
 cd /opt/ai-assistant
+
+# 1. 建表（容器只跑应用，建表用 venv 跑一次即可）
 python3 -m venv .venv
 .venv/bin/pip install -r xuexi/fastapi_01/requirements-api.txt
+.venv/bin/python xuexi/fastapi_01/db.py
 
-export DATABASE_URL="mysql+pymysql://learn:***@127.0.0.1:3306/learn?charset=utf8mb4"
-.venv/bin/python xuexi/fastapi_01/db.py          # 建表
+# 2. 构建镜像并启动容器
+docker build -t ai-assistant:v1 .
+docker run -d --name ai-api --restart unless-stopped \
+  --network host --env-file /etc/ai-assistant.env \
+  ai-assistant:v1 uvicorn main:app --host 127.0.0.1 --port 8001
 
-systemctl enable --now ai-assistant              # 启动服务
-nginx -t && systemctl reload nginx               # 反代生效
+# 3. 反代生效
+nginx -t && systemctl reload nginx
 ```
 
 更新代码：
 
 ```bash
 cd /opt/ai-assistant
-git pull && systemctl restart ai-assistant
+git pull
+docker build -t ai-assistant:v1 .
+docker rm -f ai-api
+docker run -d --name ai-api --restart unless-stopped \
+  --network host --env-file /etc/ai-assistant.env \
+  ai-assistant:v1 uvicorn main:app --host 127.0.0.1 --port 8001
 ```
 
-> `systemctl restart` 后 uvicorn 约 1 秒才开始监听，验证前先 `sleep 2`，否则会看到 Nginx 的 502。
+> 容器重建后约 2 秒才开始监听，验证前先 `sleep 2`，否则会看到 Nginx 的 502。
+> 日志命令：`docker logs -f ai-api`（容器化之后不再用 `journalctl -u ai-assistant`）。
 
 ## 已知限制
 
@@ -216,3 +231,5 @@ D:\learn\
 - 2026-12-02：多用户隔离（user_id 外键 + 全接口鉴权）
 - 2026-12-03：补三处安全洞（消息接口鉴权、删除测试后门、409 统一处理）→ 部署到腾讯云 + systemd + Nginx
 - 2026-12-04：绑定域名 t3y0936.cn，DNS 解析生效，等待备案
+- 2026-12-07：补分页（`skip` / `limit` 校验与 `offset` / `limit` 查询）
+- 2026-12-09：修复线上 500（systemd 的 `Environment=` 未生效 → 改用 `EnvironmentFile`）；Docker 容器化部署（镜像 286MB，Nginx 改指 8001，systemd 服务退役）
