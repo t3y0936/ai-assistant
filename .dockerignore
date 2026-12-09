@@ -1,0 +1,9 @@
+.git
+.gitignore
+.venv1
+.idea
+data
+notes
+__pycache__
+*.pyc
+*.md

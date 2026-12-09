@@ -92,7 +92,7 @@ streamlit run xuexi/app.py
 | POST | `/register` | 否 | 注册 |
 | POST | `/login` | 否 | 登录，返回 `access_token` |
 | GET | `/users/me` | 是 | 当前用户信息 |
-| GET | `/conversations` | 是 | 我的对话列表（含消息数） |
+| GET | `/conversations?skip=0&limit=20` | 是 | 我的对话列表（含消息数），分页参数 `skip`（偏移，≥0）/ `limit`（条数，1–100，默认 20） |
 | POST | `/conversations` | 是 | 新建对话 |
 | GET | `/conversations/{conv_id}` | 是 | 查单个对话 |
 | GET | `/conversations/{conv_id}/messages` | 是 | 该对话的消息（升序） |
@@ -174,6 +174,7 @@ git pull && systemctl restart ai-assistant
 - **必须在 `D:\learn` 目录下启动项目①**：数据文件用相对路径 `data/chats.json`
 - **项目① 数据存本地**：换电脑或删掉 `data/` 目录，历史对话就没了（项目② 才是持久化方案）
 - **项目② 无刷新令牌**：token 60 分钟过期后必须重新登录
+- **项目② 列表分页上限 100 条**：`limit` 超过 100 会被 422 拒绝，需要更多数据请自行扩展（可以放宽上限或加游标分页）
 - **项目② 单机部署**：数据库与后端同机，未做读写分离或连接池调优
 - **无 CI/CD**：部署靠 `git pull` 手动发布
 
