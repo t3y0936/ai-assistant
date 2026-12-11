@@ -10,8 +10,14 @@ from passlib.context import CryptContext
 from datetime import datetime,timedelta,timezone
 from jose import JWTError,jwt
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+import os
+from openai import OpenAI
 
-
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
+deepseek = OpenAI(
+    api_key=DEEPSEEK_API_KEY or "placeholder",
+    base_url="https://api.deepseek.com",
+)
 
 SECRET_KEY = "dev-secret-9f3a7c-change-me-in-production"
 ALGORITHM = "HS256"
@@ -60,6 +66,22 @@ def get_current_user_jwt(
         raise HTTPException(status_code=401, detail="用户不存在")
     return user
 
+def build_history(conv: Conversation, db: Session) -> list[dict]:
+    """把这条对话的全部消息拼成 OpenAI 格式，system 用对话的 persona。"""
+    system_prompt = conv.persona or "你是一个简洁、直接的中文助手，回答不超过三句话。"
+    messages = [{"role": "system", "content": system_prompt}]
+
+    rows = (
+        db.query(Message)
+        .filter(Message.conversation_id == conv.id)
+        .order_by(Message.id.asc())
+        .all()
+    )
+    for m in rows:
+        if m.role in ("user", "assistant"):
+            messages.append({"role": m.role, "content": m.content})
+    return messages
+
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50, description="用户名")
     password: str = Field(min_length=6, max_length=72, description="密码,至少6个字符")
@@ -102,27 +124,47 @@ def login (data:UserLogin, db:Session =Depends(get_db)):
 def read_users_me(user: User = Depends(get_current_user_jwt)):
     return {"id": user.id, "username": user.username}
 
-class MessageCreate(BaseModel):
-    role: str = Field(default="user", max_length=20, description="user或assistant")
-    content: str = Field(min_length=1, max_length=2000, description="消息内容")
+class ChatIn(BaseModel):
+    content: str = Field(min_length=1, max_length=2000, description="用户说的话")
 
-@app.post("/conversations/{conv_id}/messages", summary="给对话加一条消息")
+
+@app.post("/conversations/{conv_id}/messages", summary="发一条消息并拿到 AI 回复")
 def add_message(
         conv_id: int,
-        data: MessageCreate,
+        data: ChatIn,
         db: Session = Depends(get_db),
         user: User = Depends(get_current_user_jwt),
 ):
-    must_get_own_conversation(conv_id, db, user)
+    conv = must_get_own_conversation(conv_id, db, user)
 
-    msg = Message(conversation_id=conv_id, role=data.role, content=data.content)
-    db.add(msg)
+    # 1. 先把用户这句话落库：后面模型挂了，用户的话也不会丢
+    user_msg = Message(conversation_id=conv_id, role="user", content=data.content)
+    db.add(user_msg)
     db.commit()
-    db.refresh(msg)
+    db.refresh(user_msg)
+
+    # 2. 带上全部历史调模型
+    if not DEEPSEEK_API_KEY:
+        raise HTTPException(status_code=503, detail="服务端未配置 DEEPSEEK_API_KEY")
+    try:
+        resp = deepseek.chat.completions.create(
+            model="deepseek-chat",
+            messages=build_history(conv, db),
+            temperature=0.7,
+        )
+        answer = resp.choices[0].message.content
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"模型调用失败：{exc}") from exc
+
+    # 3. 回复也落库，下次请求才带得上
+    ai_msg = Message(conversation_id=conv_id, role="assistant", content=answer)
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
     return {
-        "id": msg.id,
-        "role": msg.role,
-        "content": msg.content
+        "user": {"id": user_msg.id, "role": user_msg.role, "content": user_msg.content},
+        "assistant": {"id": ai_msg.id, "role": ai_msg.role, "content": ai_msg.content},
     }
 
 @app.get("/conversations/{conv_id}/messages", summary="取某个对话的消息")

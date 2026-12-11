@@ -6,3 +6,4 @@ cryptography==51.0.0
 passlib==1.9.5
 bcrypt
 python-jose==3.5.0
+openai
