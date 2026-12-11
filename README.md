@@ -82,8 +82,9 @@ streamlit run xuexi/app.py
 - **JWT 鉴权**：`HTTPBearer`，token 有效期 60 分钟，失效返回 401
 - **对话 CRUD**：创建、列表（带消息数统计）、按 ID 查询
 - **消息 CRUD**：给对话追加消息、按时间正序读取
+- **AI 对话**：发一条消息后自动调用 DeepSeek 生成回复并落库，多轮上下文由服务端拼接全部历史，人设来自对话的 `persona` 字段
 - **多用户隔离**：每条对话归属一个用户，越权访问返回 404（不泄露资源是否存在）
-- **统一错误处理**：数据冲突（唯一约束/外键）返回 409，业务错误返回中文 detail
+- **统一错误处理**：数据冲突（唯一约束/外键）返回 409，模型调用失败返回 502，未配置 key 返回 503，业务错误返回中文 detail
 
 ## 接口一览
 
@@ -96,7 +97,7 @@ streamlit run xuexi/app.py
 | POST | `/conversations` | 是 | 新建对话 |
 | GET | `/conversations/{conv_id}` | 是 | 查单个对话 |
 | GET | `/conversations/{conv_id}/messages` | 是 | 该对话的消息（升序） |
-| POST | `/conversations/{conv_id}/messages` | 是 | 追加一条消息 |
+| POST | `/conversations/{conv_id}/messages` | 是 | 发一条消息，返回 `{"user": ..., "assistant": ...}` 两条（自动调 DeepSeek） |
 
 ## 技术栈
 
@@ -106,6 +107,7 @@ streamlit run xuexi/app.py
 | ORM | SQLAlchemy 2.1.9 |
 | 数据库 | MySQL 8.0.46（驱动 PyMySQL 1.2.4） |
 | 鉴权 | JWT（python-jose 3.5.0）+ bcrypt（passlib 1.9.5） |
+| 大模型 | DeepSeek API（官方 `openai` SDK，OpenAI 兼容接口） |
 | Web 服务器 | Nginx 1.24（反向代理） |
 | 容器 | Docker 29.1（镜像 `ai-assistant:v1`，286MB） |
 | 进程管理 | systemd（宿主机 MySQL/Nginx）+ `docker --restart unless-stopped` |
@@ -183,9 +185,12 @@ docker run -d --name ai-api --restart unless-stopped \
 
 > 容器重建后约 2 秒才开始监听，验证前先 `sleep 2`，否则会看到 Nginx 的 502。
 > 日志命令：`docker logs -f ai-api`（容器化之后不再用 `journalctl -u ai-assistant`）。
+> 大模型密钥通过 `--env-file` 注入（`DEEPSEEK_API_KEY`），改 key 只需重建容器，不用重新 build。
 
 ## 已知限制
 
+- **项目② 的 AI 回复没有流式输出**：`deepseek.chat.completions.create` 一次返回全文，用户要等 2–5 秒才看到内容；流式需要改成 SSE
+- **项目② 每次请求都重发全部历史**：对话越长 token 越贵、越慢，后续需要截断窗口或做摘要
 - **必须在 `D:\learn` 目录下启动项目①**：数据文件用相对路径 `data/chats.json`
 - **项目① 数据存本地**：换电脑或删掉 `data/` 目录，历史对话就没了（项目② 才是持久化方案）
 - **项目② 无刷新令牌**：token 60 分钟过期后必须重新登录
@@ -195,7 +200,8 @@ docker run -d --name ai-api --restart unless-stopped \
 
 ## 后续计划
 
-- [ ] 项目② 接入 DeepSeek，让 API 本身能生成回复（现在只存消息）
+- [x] 项目② 接入 DeepSeek，让 API 本身能生成回复
+- [ ] 项目② 支持流式输出（SSE），现在是一次性返回全文
 - [ ] 项目② 加 RAG：让对话能基于上传的文档回答
 - [ ] 项目① 对话标题自动总结、搜索、导出 Markdown
 - [ ] 加 GitHub Actions 做 lint 与自动部署
@@ -233,3 +239,4 @@ D:\learn\
 - 2026-12-04：绑定域名 t3y0936.cn，DNS 解析生效，等待备案
 - 2026-12-07：补分页（`skip` / `limit` 校验与 `offset` / `limit` 查询）
 - 2026-12-09：修复线上 500（systemd 的 `Environment=` 未生效 → 改用 `EnvironmentFile`）；Docker 容器化部署（镜像 286MB，Nginx 改指 8001，systemd 服务退役）
+- 2026-12-11：消息接口接入 DeepSeek（服务端拼全部历史 + persona 作 system prompt，用户消息先落库再调模型，失败返回 502）并部署上线
