@@ -4,6 +4,7 @@ import time
 from pydantic import BaseModel,Field
 from sqlalchemy.exc import IntegrityError
 from db import Conversation, SessionLocal,Message,User
+from rag import retrieve
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from passlib.context import CryptContext
@@ -166,6 +167,68 @@ def add_message(
         "user": {"id": user_msg.id, "role": user_msg.role, "content": user_msg.content},
         "assistant": {"id": ai_msg.id, "role": ai_msg.role, "content": ai_msg.content},
     }
+
+@app.post("/conversations/{conv_id}/ask", summary="RAG 问答：先查资料再回答")
+def ask_with_rag(
+        conv_id: int,
+        data: ChatIn,
+        db: Session = Depends(get_db),
+        user: User = Depends(get_current_user_jwt),
+):
+    conv = must_get_own_conversation(conv_id, db, user)
+
+    # 1. 先存用户的话
+    user_msg = Message(conversation_id=conv_id, role="user", content=data.content)
+    db.add(user_msg)
+    db.commit()
+    db.refresh(user_msg)
+
+    # 2. 检索相关资料
+    try:
+        docs = retrieve(data.content)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"检索失败：{exc}") from exc
+
+    # 3. 把资料拼进 system prompt
+    history = build_history(conv, db)
+    persona = history[0]["content"]
+    context = "\n\n".join(docs)
+    history[0] = {
+        "role": "system",
+        "content": (
+            f"{persona}\n\n"
+            "你只能根据下面的资料回答问题。资料里没有的内容，"
+            '就说"资料里没有提到"，不要编造。\n\n'
+            f"资料：\n{context}"
+        ),
+    }
+
+    # 4. 调模型
+    if not DEEPSEEK_API_KEY:
+        raise HTTPException(status_code=503, detail="服务端未配置 DEEPSEEK_API_KEY")
+    try:
+        resp = deepseek.chat.completions.create(
+            model="deepseek-chat",
+            messages=history,
+            temperature=0.1,
+        )
+        answer = resp.choices[0].message.content
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"模型调用失败：{exc}") from exc
+
+    # 5. 回答入库
+    ai_msg = Message(conversation_id=conv_id, role="assistant", content=answer)
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
+    return {
+        "user": {"id": user_msg.id, "role": user_msg.role, "content": user_msg.content},
+        "assistant": {"id": ai_msg.id, "role": ai_msg.role, "content": ai_msg.content},
+        "sources": docs,
+    }
+
+
 
 @app.get("/conversations/{conv_id}/messages", summary="取某个对话的消息")
 def list_messages(
