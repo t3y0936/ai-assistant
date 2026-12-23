@@ -10,7 +10,7 @@
 | 项目 | 地址 | 说明 |
 |---|---|---|
 | 项目① AI 对话助手 | https://ai-assistant-t3y0936.streamlit.app | Streamlit Cloud，免登录可试 |
-| 项目② 对话管理 API | http://43.139.87.241/docs | FastAPI，Swagger 页面可直接调 |
+| 项目② 对话管理 API | https://t3y0936.cn/docs| FastAPI，Swagger 页面可直接调 |
 
 > 项目① 依赖见根目录 `requirements.txt`（Streamlit 版），项目② 依赖见 `xuexi/fastapi_01/requirements-api.txt`（FastAPI 版）。**两者不通用，别混装。**
 

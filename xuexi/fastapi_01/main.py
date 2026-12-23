@@ -29,6 +29,19 @@ security = HTTPBearer()
 
 app = FastAPI(title="第一个 FastAPI 应用")
 
+from fastapi.responses import HTMLResponse
+
+@app.get("/", include_in_schema=False)
+def index():
+    return HTMLResponse(
+        "<h1>AI Assistant API</h1>"
+        "<p><a href='/docs'>接口文档 /docs</a></p>"
+        "<hr>"
+        "<p style='color:#888;font-size:12px'>"
+        "<a href='https://beian.miit.gov.cn/' target='_blank'>琼ICP备2026018100号-1</a>"
+        "</p>"
+    )
+
 @app.exception_handler(IntegrityError)
 def handle_integrity_error(request: Request, exc: IntegrityError):
     return JSONResponse(
