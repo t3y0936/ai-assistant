@@ -1,8 +1,5 @@
 import os
 
-import chromadb
-import requests
-
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "bge-m3")
 CHROMA_PATH = os.environ.get("CHROMA_PATH", r"D:\learn\data\chroma")
@@ -11,6 +8,7 @@ _client = None
 
 
 def _get_collection():
+    import chromadb
     global _client
     if _client is None:
         _client = chromadb.PersistentClient(path=CHROMA_PATH)
@@ -18,6 +16,7 @@ def _get_collection():
 
 
 def embed(text: str) -> list[float]:
+    import requests
     r = requests.post(
         f"{OLLAMA_URL}/api/embed",
         json={"model": EMBED_MODEL, "input": text},
