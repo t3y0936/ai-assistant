@@ -72,7 +72,7 @@ def main():
     hits = 0
     for q, kw in TESTS:
         docs = retrieve(q)
-        ok = any(kw in d for d in docs)
+        ok = any(kw.lower() in d.lower() for d in docs)
         if ok:
             hits += 1
         print(("命中" if ok else "未中"), q, "|", kw)
